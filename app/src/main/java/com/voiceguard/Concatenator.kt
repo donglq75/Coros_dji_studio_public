@@ -597,8 +597,17 @@ object Concatenator {
         // are checkpointed so a process restart resumes at the next group.
         val targetFormat = probe(ctx, chunkVideos.first().uri)?.video
             ?: throw IOException("Không đọc được định dạng nhóm video đầu tiên.")
-        val targetWidth = targetFormat.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(2)
-        val targetHeight = targetFormat.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(2)
+        // MediaFormat width/height describe the encoded raster. MP4 rotation is
+        // separate container metadata, so a portrait clip may report 1920x1080
+        // while its actual displayed shape is 1080x1920. Choose the product
+        // canvas from the first clip's DISPLAY orientation, not its coded raster.
+        val firstRotation = if (targetFormat.containsKey(MediaFormat.KEY_ROTATION))
+            ((targetFormat.getInteger(MediaFormat.KEY_ROTATION) % 360) + 360) % 360 else 0
+        val codedWidth = targetFormat.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(2)
+        val codedHeight = targetFormat.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(2)
+        val swapsDimensions = firstRotation == 90 || firstRotation == 270
+        val targetWidth = (if (swapsDimensions) codedHeight else codedWidth).coerceAtLeast(2)
+        val targetHeight = (if (swapsDimensions) codedWidth else codedHeight).coerceAtLeast(2)
         val normalizedPrefix = "normalized_"
         val normalizedDone = activeCheckpoint.optJSONArray("normalizedChunks") ?: JSONArray()
         val normalizedSet = (0 until normalizedDone.length())
@@ -642,9 +651,9 @@ object Concatenator {
         val finalBatchCount = (normalizedVideos.size + finalBatchSize - 1) / finalBatchSize
         // Rebuild finalpass files when the rotation pipeline changes. Version 2
         // additionally strips the inherited MP4 orientation hint after encoding.
-        if (activeCheckpoint.optInt("finalPassRotationFixVersion", 0) < 2) {
+        if (activeCheckpoint.optInt("finalPassRotationFixVersion", 0) < 3) {
             activeCheckpoint.put("finalPassChunks", JSONArray())
-            activeCheckpoint.put("finalPassRotationFixVersion", 2)
+            activeCheckpoint.put("finalPassRotationFixVersion", 3)
             writeMergeCheckpoint(checkpointFile, activeCheckpoint)
         }
         val finalDone = activeCheckpoint.optJSONArray("finalPassChunks") ?: JSONArray()
@@ -714,7 +723,8 @@ object Concatenator {
         val raw = buildString {
             // Invalidate pre-1.0.72 work groups: their muxed files may already contain
             // mixed rotation metadata from clips that were incorrectly grouped together.
-            append("merge-v2-rotation|").append(outputPrefix).append('|').append(chunkSize).append('\n')
+            // v3 invalidates cached work created with coded-raster canvas dimensions.
+            append("merge-v3-display-orientation|").append(outputPrefix).append('|').append(chunkSize).append('\n')
             files.forEach { append(it.name).append('|').append(it.size).append('|').append(it.modified).append('\n') }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
