@@ -11,8 +11,8 @@ android {
         applicationId = "com.corosdjistudio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 96
-        versionName = "1.0.91-unified-archive-pipeline"
+        versionCode = 97
+        versionName = "1.0.92-portrait-merge"
         // Final-pass encoding bakes orientation and clears inherited MP4 rotation metadata.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
