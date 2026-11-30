@@ -9,7 +9,6 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -392,18 +391,10 @@ object Concatenator {
                     .build()
                 val inputProbe = probe(ctx, file.uri)
                     ?: throw IOException("Không đọc được định dạng nhóm " + file.name + ".")
+                // Media3's extractor/Transformer already interprets the source MP4
+                // rotation metadata when presenting decoded frames. Applying another
+                // ScaleAndRotateTransformation here would rotate those frames twice.
                 val videoEffects = mutableListOf<androidx.media3.common.Effect>()
-                if (normalizeInputRotation) {
-                    val inputRotation = if (inputProbe.video.containsKey(MediaFormat.KEY_ROTATION))
-                        inputProbe.video.getInteger(MediaFormat.KEY_ROTATION) else 0
-                    if (inputRotation != 0) {
-                        // Bake the container rotation into encoded frames and cancel the
-                        // inherited orientation hint so every finalpass MP4 has rotation=0.
-                        videoEffects += ScaleAndRotateTransformation.Builder()
-                            .setRotationDegrees(inputRotation.toFloat())
-                            .build()
-                    }
-                }
                 val presentation = Presentation.createForWidthAndHeight(
                     targetWidth, targetHeight, Presentation.LAYOUT_SCALE_TO_FIT
                 )
@@ -419,6 +410,9 @@ object Concatenator {
                 val transformer = Transformer.Builder(ctx)
                     .setVideoMimeType(MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    // Do not let Media3 encode portrait frames sideways and rely on
+                    // container rotation metadata: the final stream-copy mux clears it.
+                    .setPortraitEncodingEnabled(true)
                     .build()
                 suspendCancellableCoroutine<Unit> { continuation ->
                     val listener = object : Transformer.Listener {
@@ -649,11 +643,12 @@ object Concatenator {
 
         val finalBatchSize = 3
         val finalBatchCount = (normalizedVideos.size + finalBatchSize - 1) / finalBatchSize
-        // Rebuild finalpass files when the rotation pipeline changes. Version 2
-        // additionally strips the inherited MP4 orientation hint after encoding.
-        if (activeCheckpoint.optInt("finalPassRotationFixVersion", 0) < 3) {
+        // Rebuild normalized/finalpass files after correcting Media3 portrait encoding
+        // and removing the duplicate manual rotation effect.
+        if (activeCheckpoint.optInt("finalPassRotationFixVersion", 0) < 4) {
+            activeCheckpoint.put("normalizedChunks", JSONArray())
             activeCheckpoint.put("finalPassChunks", JSONArray())
-            activeCheckpoint.put("finalPassRotationFixVersion", 3)
+            activeCheckpoint.put("finalPassRotationFixVersion", 4)
             writeMergeCheckpoint(checkpointFile, activeCheckpoint)
         }
         val finalDone = activeCheckpoint.optJSONArray("finalPassChunks") ?: JSONArray()
@@ -721,10 +716,9 @@ object Concatenator {
 
     private fun mergeFingerprint(files: List<VideoFile>, outputPrefix: String, chunkSize: Int): String {
         val raw = buildString {
-            // Invalidate pre-1.0.72 work groups: their muxed files may already contain
-            // mixed rotation metadata from clips that were incorrectly grouped together.
-            // v3 invalidates cached work created with coded-raster canvas dimensions.
-            append("merge-v3-display-orientation|").append(outputPrefix).append('|').append(chunkSize).append('\n')
+            // v4 invalidates intermediates encoded with the old double-rotation /
+            // landscape-encoded portrait pipeline.
+            append("merge-v4-native-portrait-encoding|").append(outputPrefix).append('|').append(chunkSize).append('\n')
             files.forEach { append(it.name).append('|').append(it.size).append('|').append(it.modified).append('\n') }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
