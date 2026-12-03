@@ -11,8 +11,8 @@ android {
         applicationId = "com.corosdjistudio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 98
-        versionName = "1.0.93-portrait-rotation-fix"
+        versionCode = 99
+        versionName = "1.0.94-rotate-90-step"
         // Final-pass encoding bakes orientation and clears inherited MP4 rotation metadata.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
