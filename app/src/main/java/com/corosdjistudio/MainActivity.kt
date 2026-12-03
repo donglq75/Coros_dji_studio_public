@@ -536,14 +536,14 @@ private fun StudioApp() {
                                                         val selected = report.items.filter { it.uri.toString() in selectedOrientationUris }
                                                         if (selected.isEmpty()) return@Button
                                                         orientationActionBusy = true
-                                                        orientationActionMessage = "Đang tạo bản xoay 180°: 0/${selected.size}"
+                                                        orientationActionMessage = "Đang xoay thêm 90°: 0/${selected.size}"
                                                         scope.launch {
                                                             var done = 0
                                                             val errors = mutableListOf<String>()
                                                             selected.forEach { item ->
                                                                 try {
-                                                                    val outputName = MediaOrientationActions.rotate180InSession(context, folder, item)
-                                                                    orientationActionMessage = "Đã xoay và thay thế $outputName; bản gốc đã lưu trong luu_tru"
+                                                                    val outputName = MediaOrientationActions.rotate90InSession(context, folder, item)
+                                                                    orientationActionMessage = "Đã xoay thêm 90°: $outputName; bản gốc được giữ trong luu_tru"
                                                                 } catch (error: Throwable) {
                                                                     errors += "${item.name}: ${error.localizedMessage ?: error.javaClass.simpleName}"
                                                                 }
@@ -559,7 +559,7 @@ private fun StudioApp() {
                                                     },
                                                     enabled = selectedOrientationUris.isNotEmpty() && !orientationActionBusy,
                                                     modifier = Modifier.weight(1f)
-                                                ) { Text("Tạo bản xoay 180°") }
+                                                ) { Text("Xoay thêm 90°") }
                                             }
                                             if (orientationActionBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                             if (orientationActionMessage.isNotBlank()) {
