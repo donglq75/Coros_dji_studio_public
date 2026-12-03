@@ -78,11 +78,25 @@ object MediaOrientationActions {
         return copied
     }
 
+    // Chỉ lưu bản gốc lần đầu. Những lần xoay 90° tiếp theo không tạo thêm
+    // các bản trung gian trong luu_tru.
     private fun archiveCopy(context: Context, sessionFolder: Uri, item: MediaOrientationItem): Uri {
         val archive = findOrCreateArchive(context, sessionFolder)
-        val archivedName = uniqueName(context, archive, item.name)
+        val folderId = DocumentsContract.getDocumentId(archive)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(archive, folderId)
+        context.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == item.name) {
+                    return DocumentsContract.buildDocumentUriUsingTree(archive, cursor.getString(0))
+                }
+            }
+        }
         val archived = DocumentsContract.createDocument(
-            context.contentResolver, archive, "video/mp4", archivedName
+            context.contentResolver, archive, "video/mp4", item.name
         ) ?: throw IOException("Không tạo được bản lưu trữ cho ${item.name}")
         try {
             copyUriToDocument(context, item.uri, archived)
@@ -91,6 +105,14 @@ object MediaOrientationActions {
             runCatching { DocumentsContract.deleteDocument(context.contentResolver, archived) }
             throw error
         }
+    }
+
+    private fun copyUriToFile(context: Context, source: Uri, destination: File) {
+        context.contentResolver.openInputStream(source)?.use { input ->
+            destination.outputStream().use { output -> input.copyTo(output, 1024 * 1024) }
+        } ?: throw IOException("Không đọc được video nguồn để dự phòng")
+        if (!destination.isFile || destination.length() <= 0L)
+            throw IOException("Không tạo được bản dự phòng tạm")
     }
 
     suspend fun archiveSelected(
@@ -117,17 +139,21 @@ object MediaOrientationActions {
     }
 
     /**
-     * Bake an additional 180-degree rotation into a new MP4, preserve the source
-     * in the permanent luu_tru folder, then replace the session-folder entry
-     * using the original filename so OVL and VoiceGuard pick up the corrected clip.
+     * Bake one additional clockwise quarter-turn into the active MP4.
+     * The untouched original is archived only once; a private cache backup
+     * is used for rollback if replacing the active document fails.
      */
-    suspend fun rotate180InSession(context: Context, sessionFolder: Uri, item: MediaOrientationItem): String =
+    suspend fun rotate90InSession(context: Context, sessionFolder: Uri, item: MediaOrientationItem): String =
         withContext(Dispatchers.IO) {
             val temp = File(context.cacheDir, "orientation_${System.nanoTime()}.mp4")
+            val sourceBackup = File(context.cacheDir, "orientation_source_${System.nanoTime()}.mp4")
             var archived: Uri? = null
             var replacement: Uri? = null
             var sourceDeleted = false
             try {
+                // Keep the exact pre-operation version available for rollback.
+                copyUriToFile(context, item.uri, sourceBackup)
+
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<Unit> { continuation ->
                         val transformer = Transformer.Builder(context)
@@ -145,7 +171,7 @@ object MediaOrientationActions {
                             }).build()
                         continuation.invokeOnCancellation { transformer.cancel() }
                         val effect = ScaleAndRotateTransformation.Builder()
-                            .setRotationDegrees(180f)
+                            .setRotationDegrees(90f)
                             .build()
                         val edited = EditedMediaItem.Builder(MediaItem.fromUri(item.uri))
                             .setEffects(Effects(emptyList(), listOf(effect)))
@@ -153,9 +179,10 @@ object MediaOrientationActions {
                         transformer.start(edited, temp.absolutePath)
                     }
                 }
-                if (!temp.isFile || temp.length() <= 0L) throw IOException("Không tạo được video đã xoay")
+                if (!temp.isFile || temp.length() <= 0L)
+                    throw IOException("Không tạo được video đã xoay 90°")
 
-                // Save and verify the original before removing it from the active date folder.
+                // Preserve the untouched original before the first replacement.
                 archived = archiveCopy(context, sessionFolder, item)
                 if (!DocumentsContract.deleteDocument(context.contentResolver, item.uri))
                     throw IOException("Đã sao lưu bản gốc nhưng không thể thay thế file trong thư mục ngày")
@@ -174,14 +201,20 @@ object MediaOrientationActions {
                 item.name
             } catch (error: Throwable) {
                 replacement?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
-                // Roll back the active date folder from the archived original if replacement failed.
-                if (sourceDeleted && archived != null) {
+                // Restore the exact version that was active before this operation,
+                // not the archived original (which may predate earlier 90° turns).
+                if (sourceDeleted && sourceBackup.isFile && sourceBackup.length() > 0L) {
                     runCatching {
                         val restored = DocumentsContract.createDocument(
                             context.contentResolver, sessionFolder, "video/mp4", item.name
-                        ) ?: throw IOException("Không tạo được bản gốc khôi phục")
+                        ) ?: throw IOException("Không tạo được video khôi phục")
                         try {
-                            copyUriToDocument(context, archived!!, restored)
+                            sourceBackup.inputStream().use { input ->
+                                context.contentResolver.openOutputStream(restored, "w")?.use { output ->
+                                    input.copyTo(output, 1024 * 1024)
+                                    output.flush()
+                                } ?: throw IOException("Không ghi được video khôi phục")
+                            }
                         } catch (restoreError: Throwable) {
                             runCatching { DocumentsContract.deleteDocument(context.contentResolver, restored) }
                             throw restoreError
@@ -191,6 +224,7 @@ object MediaOrientationActions {
                 throw error
             } finally {
                 temp.delete()
+                sourceBackup.delete()
             }
         }
 }
