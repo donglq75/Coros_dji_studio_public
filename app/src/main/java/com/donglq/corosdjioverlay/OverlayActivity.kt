@@ -547,7 +547,7 @@ private fun SyncHome(activity: OverlayActivity) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 @Composable fun StyleChoice(label: String, checked: Boolean, modifier: Modifier = Modifier, onSelect: () -> Unit) {
                     Row(modifier = modifier.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = checked, onCheckedChange = { if (it) onSelect() },
+                        Checkbox(checked = checked, onCheckedChange = { onSelect() },
                             modifier = Modifier.size(34.dp))
                         Text(label, fontSize = 11.sp, maxLines = 1)
                     }
