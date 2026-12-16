@@ -306,19 +306,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }.sortedBy { it.startSec }
-                val exportMessage = try {
-                    exportVoiceTimelineToStudioFolder(built.file)
-                    "Đã xuất voice_review_timeline.wav vào thư mục DJI."
-                } catch (exportError: Exception) {
-                    "Chưa xuất được WAV ra thư mục DJI (${exportError.message ?: "lỗi ghi tệp"}); bản nội bộ vẫn được giữ để VG tiếp tục sử dụng."
-                }
-                message = "Đã giữ âm thanh của ${built.voiceClipCount} video · ${"%.1f".format(Locale.US, built.voiceSec)} giây sau khi bỏ khoảng im lặng dài. $exportMessage"
+                message = "Đã tạo chuỗi voice: ${built.voiceClipCount} video · ${"%.1f".format(Locale.US, built.voiceSec)} giây sau khi bỏ khoảng im lặng. Nhấn Xuất WAV nếu muốn lưu ra thư mục DJI."
             } catch (e: Throwable) {
                 message = "Không tạo được timeline: ${e.message}"
                 voiceTimeline = null
             } finally {
                 timelineBuilding = false
                 currentName = ""
+            }
+        }
+    }
+
+    var timelineExporting by mutableStateOf(false)
+        private set
+
+    /** Người dùng chủ động xuất hoặc ghi đè WAV sau khi đã tạo chuỗi. */
+    fun exportVoiceTimeline() {
+        val source = voiceTimeline?.file
+        if (source == null || !source.exists()) {
+            message = "Chưa có chuỗi voice. Hãy tạo chuỗi trước."
+            return
+        }
+        if (timelineExporting || timelineBuilding) return
+        timelineExporting = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                exportVoiceTimelineToStudioFolder(source)
+                message = "Đã xuất voice_review_timeline.wav vào thư mục DJI."
+            } catch (e: Exception) {
+                message = "Xuất WAV chưa thành công: ${e.message ?: "lỗi ghi tệp"}. Bản nội bộ vẫn được giữ nguyên."
+            } finally {
+                timelineExporting = false
             }
         }
     }
