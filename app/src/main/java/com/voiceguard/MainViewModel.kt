@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -305,7 +306,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }.sortedBy { it.startSec }
-                message = "Đã giữ âm thanh của ${built.voiceClipCount} video · ${"%.1f".format(Locale.US, built.voiceSec)} giây sau khi bỏ khoảng im lặng dài."
+                val exportMessage = try {
+                    exportVoiceTimelineToStudioFolder(built.file)
+                    "Đã xuất voice_review_timeline.wav vào thư mục DJI."
+                } catch (exportError: Exception) {
+                    "Chưa xuất được WAV ra thư mục DJI (${exportError.message ?: "lỗi ghi tệp"}); bản nội bộ vẫn được giữ để VG tiếp tục sử dụng."
+                }
+                message = "Đã giữ âm thanh của ${built.voiceClipCount} video · ${"%.1f".format(Locale.US, built.voiceSec)} giây sau khi bỏ khoảng im lặng dài. $exportMessage"
             } catch (e: Throwable) {
                 message = "Không tạo được timeline: ${e.message}"
                 voiceTimeline = null
@@ -313,6 +320,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 timelineBuilding = false
                 currentName = ""
             }
+        }
+    }
+
+    /**
+     * Xuất thêm bản WAV dễ tìm vào đúng thư mục DJI đang mở.
+     * File nội bộ trong filesDir vẫn được giữ nguyên để checkpoint/resume và VG dùng tiếp.
+     */
+    private suspend fun exportVoiceTimelineToStudioFolder(source: File) = withContext(Dispatchers.IO) {
+        val treeText = treeUri
+        if (treeText.isBlank()) throw IOException("Chưa chọn thư mục DJI")
+        val tree = Uri.parse(treeText)
+        val parentId = folderDocumentId ?: DocumentsContract.getTreeDocumentId(tree)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val resolver = getApplication<Application>().contentResolver
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        var oldOutput: Uri? = null
+        resolver.query(childrenUri, columns, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1) ?: continue
+                if (name == "voice_review_timeline.wav") {
+                    val id = cursor.getString(0) ?: continue
+                    oldOutput = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    break
+                }
+            }
+        }
+        oldOutput?.let {
+            if (!DocumentsContract.deleteDocument(resolver, it)) {
+                throw IOException("Không thể thay tệp WAV cũ trong thư mục DJI")
+            }
+        }
+        val destination = DocumentsContract.createDocument(
+            resolver, parentUri, "audio/wav", "voice_review_timeline.wav"
+        ) ?: throw IOException("Không tạo được voice_review_timeline.wav trong thư mục DJI")
+        try {
+            val output = resolver.openOutputStream(destination, "w")
+                ?: throw IOException("Không mở được tệp WAV đích")
+            output.use { stream ->
+                source.inputStream().use { input -> input.copyTo(stream) }
+            }
+        } catch (error: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, destination) }
+            throw error
         }
     }
 
