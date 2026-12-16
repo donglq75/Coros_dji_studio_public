@@ -11,8 +11,8 @@ android {
         applicationId = "com.corosdjistudio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 99
-        versionName = "1.0.94-rotate-90-step"
+        versionCode = 100
+        versionName = "1.0.95-wav-export-italic-toggle"
         // Final-pass encoding bakes orientation and clears inherited MP4 rotation metadata.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
