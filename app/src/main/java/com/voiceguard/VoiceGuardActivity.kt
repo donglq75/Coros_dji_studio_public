@@ -189,6 +189,15 @@ private fun StudioVoiceReview(vm: MainViewModel, studioFolderLocked: Boolean) {
                                 vm.clips.any { it.voiceSec > 0f && it.status != ClipStatus.MASKED && it.status != ClipStatus.ARCHIVED }
                         ) { Text(if (vm.timelineBuilding) "Đang nối…" else "Tạo chuỗi") }
                     }
+                    OutlinedButton(
+                        onClick = vm::exportVoiceTimeline,
+                        enabled = vm.voiceTimeline != null && !vm.timelineBuilding && !vm.timelineExporting &&
+                            !vm.scanning && !vm.masking,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 11.dp)
+                    ) {
+                        Text(if (vm.timelineExporting) "Đang xuất WAV…" else "↓ Xuất WAV")
+                    }
                     Button(
                         onClick = {
                             val current = vm.voiceTimeline ?: return@Button
