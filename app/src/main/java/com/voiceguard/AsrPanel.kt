@@ -184,6 +184,47 @@ fun AsrPanel(sharedWavFile: File? = null, onResultJson: (String) -> Unit = {}) {
             }
             OutlinedButton(
                 onClick = {
+                    val selected = wavUri ?: return@OutlinedButton
+                    busy = true
+                    progress = 0f
+                    errorDetails = ""
+                    status = "Đang chạy thử VietASR + VAD liền mạch…"
+                    scope.launch {
+                        try {
+                            val started = System.currentTimeMillis()
+                            val output = runVadVietAsr(context, selected) { fraction, message ->
+                                progress = fraction
+                                status = message
+                            }
+                            transcript = output.optString("text", "").trim()
+                            resultJson = output.toString(2)
+                            withContext(Dispatchers.IO) {
+                                File(context.filesDir, "vietasr_last_result.json").writeText(resultJson)
+                            }
+                            elapsed = "%.1f giây".format(Locale.US,
+                                (System.currentTimeMillis() - started) / 1000.0)
+                            status = if (transcript.isBlank())
+                                "VAD hoàn tất nhưng chưa nhận ra lời nói · $elapsed"
+                            else "VAD thử nghiệm hoàn tất · $elapsed"
+                            progress = 1f
+                        } catch (e: Throwable) {
+                            val trace = java.io.StringWriter().also { writer ->
+                                e.printStackTrace(java.io.PrintWriter(writer))
+                            }.toString()
+                            errorDetails = "WAV: $wavName\\n\\n${e.javaClass.name}: ${e.localizedMessage ?: "(không có message)"}\\n\\n$trace"
+                            Log.e("VG_VietASR_VAD", errorDetails, e)
+                            status = "VAD thử nghiệm gặp lỗi. Bạn có thể quay lại dùng Nhận dạng / Tiếp tục.\\n${e.localizedMessage ?: e.javaClass.simpleName}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy && modelReady && wavUri != null,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (busy) "Đang thử VAD…" else "Thử VietASR + VAD (liền mạch)") }
+
+            OutlinedButton(
+                onClick = {
                     clearAsrCheckpoint(context)
                     status = "Đã xóa checkpoint. Lần nhận dạng tiếp theo sẽ bắt đầu từ đầu."
                     progress = 0f
