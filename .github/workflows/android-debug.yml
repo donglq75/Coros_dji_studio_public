@@ -3,6 +3,8 @@ name: Android Debug APK # feature builds publish versioned test releases
 on:
   push:
     branches: [ main, feature/subtitle-mask-merge-resume, feature/media-orientation-scan-v1.0.83, feature/vietasr-adaptive-vad-test ]
+  pull_request:
+    branches: [ feature/media-orientation-scan-v1.0.83 ]
   workflow_dispatch:
 
 permissions:
@@ -85,7 +87,7 @@ jobs:
           overwrite_files: true
 
       - name: Upload experimental VietASR VAD APK
-        if: github.ref == 'refs/heads/feature/vietasr-adaptive-vad-test'
+        if: github.ref == 'refs/heads/feature/vietasr-adaptive-vad-test' || github.head_ref == 'feature/vietasr-adaptive-vad-test'
         uses: actions/upload-artifact@v4
         with:
           name: COROS-DJI-Studio-1.0.97-vietasr-vad-test
