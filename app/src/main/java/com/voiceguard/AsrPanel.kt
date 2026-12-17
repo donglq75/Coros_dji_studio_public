@@ -211,9 +211,9 @@ fun AsrPanel(sharedWavFile: File? = null, onResultJson: (String) -> Unit = {}) {
                             val trace = java.io.StringWriter().also { writer ->
                                 e.printStackTrace(java.io.PrintWriter(writer))
                             }.toString()
-                            errorDetails = "WAV: $wavName\\n\\n${e.javaClass.name}: ${e.localizedMessage ?: "(không có message)"}\\n\\n$trace"
+                            errorDetails = "WAV: $wavName\n\n${e.javaClass.name}: ${e.localizedMessage ?: "(không có message)"}\n\n$trace"
                             Log.e("VG_VietASR_VAD", errorDetails, e)
-                            status = "VAD thử nghiệm gặp lỗi. Bạn có thể quay lại dùng Nhận dạng / Tiếp tục.\\n${e.localizedMessage ?: e.javaClass.simpleName}"
+                            status = "VAD thử nghiệm gặp lỗi. Bạn có thể quay lại dùng Nhận dạng / Tiếp tục.\n${e.localizedMessage ?: e.javaClass.simpleName}"
                         } finally {
                             busy = false
                         }
