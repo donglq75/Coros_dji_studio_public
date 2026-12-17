@@ -2,7 +2,9 @@ name: Android Debug APK # feature builds publish versioned test releases
 
 on:
   push:
-    branches: [ main, feature/subtitle-mask-merge-resume, feature/media-orientation-scan-v1.0.83 ]
+    branches: [ main, feature/subtitle-mask-merge-resume, feature/media-orientation-scan-v1.0.83, feature/vietasr-adaptive-vad-test ]
+  pull_request:
+    branches: [ feature/media-orientation-scan-v1.0.83 ]
   workflow_dispatch:
 
 permissions:
@@ -81,5 +83,25 @@ jobs:
           prerelease: true
           make_latest: false
           files: app/build/outputs/apk/debug/COROS-DJI-Studio-1.0.95-wav-export-italic-toggle.apk
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Upload experimental VietASR VAD APK
+        if: github.ref == 'refs/heads/feature/vietasr-adaptive-vad-test' || github.head_ref == 'feature/vietasr-adaptive-vad-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: COROS-DJI-Studio-1.0.97-vietasr-vad-test
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish experimental VietASR VAD test release
+        if: github.ref == 'refs/heads/feature/vietasr-adaptive-vad-test'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: studio-v1.0.97-vietasr-vad-test
+          name: COROS DJI Studio 1.0.97 - VietASR VAD Test
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/debug/app-debug.apk
           fail_on_unmatched_files: true
           overwrite_files: true

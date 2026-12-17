@@ -175,3 +175,79 @@ private fun resumeReadInt(r: RandomAccessFile): Int {
 }
 private fun resumeReadUShort(r: RandomAccessFile): Int = (r.read() and 255) or ((r.read() and 255) shl 8)
 private fun resumeReadShort(r: RandomAccessFile): Short = resumeReadUShort(r).toShort()
+
+/**
+ * Experimental path: keep one VietASR session for the whole recording and let
+ * the VAD module find natural speech boundaries instead of cutting every 60s.
+ * The existing resumable fixed-chunk path remains available as a fallback.
+ */
+suspend fun runVadVietAsr(
+    context: Context,
+    sourceUri: Uri,
+    onProgress: (Float, String) -> Unit
+): JSONObject = withContext(Dispatchers.IO) {
+    val wav = File(context.cacheDir, "vg_asr_vad_input.wav")
+    context.contentResolver.openInputStream(sourceUri)?.use { input ->
+        FileOutputStream(wav).use { output -> input.copyTo(output) }
+    } ?: error("Không đọc được file WAV")
+
+    val info = inspectResumeWav(wav)
+    val totalSamples = info.sampleCount
+    val modelDir = File(context.filesDir, RESUME_MODEL_DIR)
+    require(modelDir.exists()) { "Chưa tìm thấy mô hình VietASR trên máy." }
+
+    val config = JSONObject()
+        .put("decoding_method", "modified_beam_search")
+        .put("max_active_paths", 4)
+        .put("num_threads", 3)
+        .put("emit_segments", true)
+        .put("emit_words", true)
+        .put("emit_voiced_regions", true)
+        .put("model_dir", modelDir.absolutePath)
+        .toString()
+
+    var pipeline: Pipeline? = null
+    var session: Session? = null
+    try {
+        onProgress(0f, "Đang khởi tạo VietASR + VAD…")
+        pipeline = Pipeline.newPipeline()
+            .add("vad")
+            .add("vietasr", config)
+            .build()
+        session = pipeline.stream(16000f)
+
+        val feedSamples = RESUME_RATE * 10
+        RandomAccessFile(wav, "r").use { raf ->
+            raf.seek(info.dataStart)
+            var consumed = 0L
+            while (consumed < totalSamples) {
+                val n = minOf(feedSamples.toLong(), totalSamples - consumed).toInt()
+                val pcm = ShortArray(n) { resumeReadShort(raf) }
+                session!!.accept(pcm)
+                consumed += n
+                val fraction = consumed.toFloat() / totalSamples.coerceAtLeast(1L)
+                val seconds = consumed / RESUME_RATE
+                onProgress(fraction.coerceIn(0f, 0.99f),
+                    "VietASR + VAD đang xử lý ${seconds}s / ${totalSamples / RESUME_RATE}s")
+            }
+        }
+
+        val result = session!!.finalResult()
+        val native = JSONObject(result.toJson())
+        val duration = totalSamples.toDouble() / RESUME_RATE
+        onProgress(1f, "VietASR + VAD đã xử lý xong toàn bộ WAV.")
+        JSONObject()
+            .put("engine", "VietASR Android SDK 0.1.0 · continuous VAD stream (experimental)")
+            .put("modelRevision", "46adacf22d379e3d6b860d5d08e9fb02cbc122ea")
+            .put("runtime", "VietASR native C++ core + ONNX Runtime")
+            .put("language", "vi")
+            .put("audioFormat", "PCM 16-bit mono 16000 Hz")
+            .put("audioDurationSec", duration)
+            .put("chunking", "single session; VAD speech boundaries")
+            .put("text", result.text.trim())
+            .put("result", native)
+    } finally {
+        try { session?.close() } catch (_: Throwable) {}
+        try { pipeline?.close() } catch (_: Throwable) {}
+    }
+}
