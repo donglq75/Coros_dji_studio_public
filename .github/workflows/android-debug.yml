@@ -2,7 +2,7 @@ name: Android Debug APK # feature builds publish versioned test releases
 
 on:
   push:
-    branches: [ main, feature/subtitle-mask-merge-resume, feature/media-orientation-scan-v1.0.83, feature/vietasr-adaptive-vad-test ]
+    branches: [ main, feature/subtitle-mask-merge-resume, feature/media-orientation-scan-v1.0.83, feature/vietasr-adaptive-vad-test, feature/vietasr-hybrid-resumable-vad ]
   pull_request:
     branches: [ feature/media-orientation-scan-v1.0.83 ]
   workflow_dispatch:
@@ -100,6 +100,27 @@ jobs:
         with:
           tag_name: studio-v1.0.97-vietasr-vad-test
           name: COROS DJI Studio 1.0.97 - VietASR VAD Test
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+
+      - name: Upload experimental VietASR Hybrid APK
+        if: github.ref == 'refs/heads/feature/vietasr-hybrid-resumable-vad' || github.head_ref == 'feature/vietasr-hybrid-resumable-vad'
+        uses: actions/upload-artifact@v4
+        with:
+          name: COROS-DJI-Studio-1.0.98-vietasr-hybrid-test
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish experimental VietASR Hybrid test release
+        if: github.ref == 'refs/heads/feature/vietasr-hybrid-resumable-vad'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: studio-v1.0.98-vietasr-hybrid-test
+          name: COROS DJI Studio 1.0.98 - VietASR Hybrid Test
           prerelease: true
           make_latest: false
           files: app/build/outputs/apk/debug/app-debug.apk
