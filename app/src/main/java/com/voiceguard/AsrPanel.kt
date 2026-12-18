@@ -252,9 +252,9 @@ fun AsrPanel(sharedWavFile: File? = null, onResultJson: (String) -> Unit = {}) {
                             val trace = java.io.StringWriter().also { writer ->
                                 e.printStackTrace(java.io.PrintWriter(writer))
                             }.toString()
-                            errorDetails = "WAV: $wavName\n\n\${e.javaClass.name}: \${e.localizedMessage ?: "(không có message)"}\n\n$trace"
+                            errorDetails = "WAV: $wavName\n\n${e.javaClass.name}: ${e.localizedMessage ?: "(không có message)"}\n\n$trace"
                             Log.e("VG_VietASR_HYBRID", errorDetails, e)
-                            status = "Hybrid bị gián đoạn. Tiến độ các cửa sổ đã xong được lưu; chạm thử lại để tiếp tục.\n\${e.localizedMessage ?: e.javaClass.simpleName}"
+                            status = "Hybrid bị gián đoạn. Tiến độ các cửa sổ đã xong được lưu; chạm thử lại để tiếp tục.\n${e.localizedMessage ?: e.javaClass.simpleName}"
                         } finally { busy = false }
                     }
                 },
