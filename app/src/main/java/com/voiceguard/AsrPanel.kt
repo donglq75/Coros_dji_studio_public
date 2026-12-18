@@ -225,6 +225,45 @@ fun AsrPanel(sharedWavFile: File? = null, onResultJson: (String) -> Unit = {}) {
 
             OutlinedButton(
                 onClick = {
+                    val selected = wavUri ?: return@OutlinedButton
+                    busy = true
+                    progress = 0f
+                    errorDetails = ""
+                    status = "Đang chạy VietASR Hybrid (VAD + checkpoint)…"
+                    scope.launch {
+                        try {
+                            val started = System.currentTimeMillis()
+                            val output = runHybridVietAsr(context, selected) { fraction, message ->
+                                progress = fraction
+                                status = message
+                            }
+                            transcript = output.optString("text", "").trim()
+                            resultJson = output.toString(2)
+                            withContext(Dispatchers.IO) {
+                                File(context.filesDir, "vietasr_last_result.json").writeText(resultJson)
+                            }
+                            elapsed = "%.1f giây".format(Locale.US,
+                                (System.currentTimeMillis() - started) / 1000.0)
+                            status = if (transcript.isBlank())
+                                "Hybrid hoàn tất nhưng chưa nhận ra lời nói · $elapsed"
+                            else "VietASR Hybrid hoàn tất · $elapsed"
+                            progress = 1f
+                        } catch (e: Throwable) {
+                            val trace = java.io.StringWriter().also { writer ->
+                                e.printStackTrace(java.io.PrintWriter(writer))
+                            }.toString()
+                            errorDetails = "WAV: $wavName\n\n\${e.javaClass.name}: \${e.localizedMessage ?: "(không có message)"}\n\n$trace"
+                            Log.e("VG_VietASR_HYBRID", errorDetails, e)
+                            status = "Hybrid bị gián đoạn. Tiến độ các cửa sổ đã xong được lưu; chạm thử lại để tiếp tục.\n\${e.localizedMessage ?: e.javaClass.simpleName}"
+                        } finally { busy = false }
+                    }
+                },
+                enabled = !busy && modelReady && wavUri != null,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (busy) "Đang chạy Hybrid…" else "Thử VietASR Hybrid (VAD + resume)") }
+
+            OutlinedButton(
+                onClick = {
                     clearAsrCheckpoint(context)
                     status = "Đã xóa checkpoint. Lần nhận dạng tiếp theo sẽ bắt đầu từ đầu."
                     progress = 0f
