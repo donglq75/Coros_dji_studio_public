@@ -175,3 +175,212 @@ private fun resumeReadInt(r: RandomAccessFile): Int {
 }
 private fun resumeReadUShort(r: RandomAccessFile): Int = (r.read() and 255) or ((r.read() and 255) shl 8)
 private fun resumeReadShort(r: RandomAccessFile): Short = resumeReadUShort(r).toShort()
+
+/**
+ * Experimental path: keep one VietASR session for the whole recording and let
+ * the VAD module find natural speech boundaries instead of cutting every 60s.
+ * The existing resumable fixed-chunk path remains available as a fallback.
+ */
+suspend fun runVadVietAsr(
+    context: Context,
+    sourceUri: Uri,
+    onProgress: (Float, String) -> Unit
+): JSONObject = withContext(Dispatchers.IO) {
+    val wav = File(context.cacheDir, "vg_asr_vad_input.wav")
+    context.contentResolver.openInputStream(sourceUri)?.use { input ->
+        FileOutputStream(wav).use { output -> input.copyTo(output) }
+    } ?: error("Không đọc được file WAV")
+
+    val info = inspectResumeWav(wav)
+    val totalSamples = info.sampleCount
+    val modelDir = File(context.filesDir, RESUME_MODEL_DIR)
+    require(modelDir.exists()) { "Chưa tìm thấy mô hình VietASR trên máy." }
+
+    val config = JSONObject()
+        .put("decoding_method", "modified_beam_search")
+        .put("max_active_paths", 4)
+        .put("num_threads", 3)
+        .put("emit_segments", true)
+        .put("emit_words", true)
+        .put("emit_voiced_regions", true)
+        .put("model_dir", modelDir.absolutePath)
+        .toString()
+
+    var pipeline: Pipeline? = null
+    var session: Session? = null
+    try {
+        onProgress(0f, "Đang khởi tạo VietASR + VAD…")
+        pipeline = Pipeline.newPipeline()
+            .add("vad")
+            .add("vietasr", config)
+            .build()
+        session = pipeline.stream(16000f)
+
+        val feedSamples = RESUME_RATE * 10
+        RandomAccessFile(wav, "r").use { raf ->
+            raf.seek(info.dataStart)
+            var consumed = 0L
+            while (consumed < totalSamples) {
+                val n = minOf(feedSamples.toLong(), totalSamples - consumed).toInt()
+                val pcm = ShortArray(n) { resumeReadShort(raf) }
+                session!!.accept(pcm)
+                consumed += n
+                val fraction = consumed.toFloat() / totalSamples.coerceAtLeast(1L)
+                val seconds = consumed / RESUME_RATE
+                onProgress(fraction.coerceIn(0f, 0.99f),
+                    "VietASR + VAD đang xử lý ${seconds}s / ${totalSamples / RESUME_RATE}s")
+            }
+        }
+
+        val result = session!!.finalResult()
+        val native = JSONObject(result.toJson())
+        val duration = totalSamples.toDouble() / RESUME_RATE
+        onProgress(1f, "VietASR + VAD đã xử lý xong toàn bộ WAV.")
+        JSONObject()
+            .put("engine", "VietASR Android SDK 0.1.0 · continuous VAD stream (experimental)")
+            .put("modelRevision", "46adacf22d379e3d6b860d5d08e9fb02cbc122ea")
+            .put("runtime", "VietASR native C++ core + ONNX Runtime")
+            .put("language", "vi")
+            .put("audioFormat", "PCM 16-bit mono 16000 Hz")
+            .put("audioDurationSec", duration)
+            .put("chunking", "single session; VAD speech boundaries")
+            .put("text", result.text.trim())
+            .put("result", native)
+    } finally {
+        try { session?.close() } catch (_: Throwable) {}
+        try { pipeline?.close() } catch (_: Throwable) {}
+    }
+}
+
+
+private const val HYBRID_WINDOW_SEC = 60
+private const val HYBRID_OVERLAP_SEC = 5
+private const val HYBRID_STRIDE_SEC = HYBRID_WINDOW_SEC - HYBRID_OVERLAP_SEC
+private const val HYBRID_CHECKPOINT = "vietasr_hybrid_checkpoint.json"
+private const val HYBRID_WINDOW_SAMPLES = HYBRID_WINDOW_SEC * RESUME_RATE
+private const val HYBRID_STRIDE_SAMPLES = HYBRID_STRIDE_SEC * RESUME_RATE
+
+/** Resumable 60-second windows, each processed by VietASR + VAD, with 5s overlap. */
+suspend fun runHybridVietAsr(
+    context: Context,
+    sourceUri: Uri,
+    onProgress: (Float, String) -> Unit
+): JSONObject = withContext(Dispatchers.IO) {
+    val wav = File(context.cacheDir, "vg_asr_hybrid_input.wav")
+    context.contentResolver.openInputStream(sourceUri)?.use { input ->
+        FileOutputStream(wav).use { output -> input.copyTo(output) }
+    } ?: error("Không đọc được file WAV")
+    val info = inspectResumeWav(wav)
+    val fingerprint = resumeSha256(wav)
+    val totalSamples = info.sampleCount
+    val totalWindows = if (totalSamples <= HYBRID_WINDOW_SAMPLES) 1 else
+        ((totalSamples - HYBRID_WINDOW_SAMPLES + HYBRID_STRIDE_SAMPLES - 1) /
+            HYBRID_STRIDE_SAMPLES).toInt() + 1
+    val checkpointFile = File(context.filesDir, HYBRID_CHECKPOINT)
+    var checkpoint = readResumeCheckpoint(checkpointFile)
+    if (checkpoint == null || checkpoint.optString("fingerprint") != fingerprint ||
+        checkpoint.optInt("windowSeconds") != HYBRID_WINDOW_SEC ||
+        checkpoint.optInt("overlapSeconds") != HYBRID_OVERLAP_SEC) {
+        checkpoint = JSONObject().put("version", 1).put("fingerprint", fingerprint)
+            .put("sampleCount", totalSamples).put("windowSeconds", HYBRID_WINDOW_SEC)
+            .put("overlapSeconds", HYBRID_OVERLAP_SEC).put("completedWindows", JSONArray())
+        writeResumeCheckpoint(checkpointFile, checkpoint)
+    }
+    val activeCheckpoint = checkpoint ?: error("Không khởi tạo được checkpoint VietASR Hybrid")
+    val saved = activeCheckpoint.optJSONArray("completedWindows") ?: JSONArray()
+    val done = mutableSetOf<Int>()
+    for (i in 0 until saved.length()) done.add(saved.optJSONObject(i)?.optInt("index", -1) ?: -1)
+    val modelDir = File(context.filesDir, RESUME_MODEL_DIR)
+    require(modelDir.exists()) { "Chưa tìm thấy mô hình VietASR trên máy." }
+    val config = JSONObject().put("decoding_method", "modified_beam_search")
+        .put("max_active_paths", 4).put("num_threads", 3)
+        .put("emit_segments", true).put("emit_words", true).put("emit_voiced_regions", true)
+        .put("model_dir", modelDir.absolutePath).toString()
+
+    onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
+        "Đã khôi phục Hybrid: ${done.size}/$totalWindows cửa sổ.")
+    for (index in 0 until totalWindows) {
+        if (index in done) continue
+        val startSample = index.toLong() * HYBRID_STRIDE_SAMPLES
+        val countSamples = minOf(HYBRID_WINDOW_SAMPLES.toLong(), totalSamples - startSample).toInt()
+        val startSec = startSample / RESUME_RATE
+        val endSec = (startSample + countSamples) / RESUME_RATE
+        var pipeline: Pipeline? = null
+        var session: Session? = null
+        try {
+            onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
+                "Hybrid · cửa sổ ${index + 1}/$totalWindows · $startSec–$endSec giây")
+            pipeline = Pipeline.newPipeline().add("vad").add("vietasr", config).build()
+            session = pipeline.stream(16000f)
+            RandomAccessFile(wav, "r").use { raf ->
+                raf.seek(info.dataStart + startSample * 2L)
+                var consumed = 0
+                val feedSamples = RESUME_RATE * 10
+                while (consumed < countSamples) {
+                    val n = minOf(feedSamples, countSamples - consumed)
+                    session!!.accept(ShortArray(n) { resumeReadShort(raf) })
+                    consumed += n
+                    val localFraction = consumed.toFloat() / countSamples.coerceAtLeast(1)
+                    val overall = (done.size + localFraction * 0.85f) / totalWindows.coerceAtLeast(1)
+                    onProgress(overall.coerceIn(0f, 0.99f),
+                        "Hybrid · ${index + 1}/$totalWindows · ${consumed / RESUME_RATE}s / ${countSamples / RESUME_RATE}s")
+                }
+            }
+            val result = session!!.finalResult()
+            val native = JSONObject(result.toJson())
+            shiftResumeTimes(native, startSample.toDouble() / RESUME_RATE)
+            val item = JSONObject().put("index", index)
+                .put("offsetSec", startSample.toDouble() / RESUME_RATE)
+                .put("durationSec", countSamples.toDouble() / RESUME_RATE)
+                .put("text", result.text.trim()).put("result", native)
+            val current = activeCheckpoint.optJSONArray("completedWindows") ?: JSONArray()
+            val merged = (0 until current.length()).mapNotNull { current.optJSONObject(it) }
+                .filter { it.optInt("index") != index }.toMutableList()
+            merged.add(item)
+            val ordered = JSONArray()
+            merged.sortedBy { it.optInt("index") }.forEach { ordered.put(it) }
+            activeCheckpoint.put("completedWindows", ordered).put("updatedAt", System.currentTimeMillis())
+            writeResumeCheckpoint(checkpointFile, activeCheckpoint)
+            done.add(index)
+            onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
+                "Đã lưu Hybrid ${done.size}/$totalWindows cửa sổ · đến ${endSec}s")
+        } finally {
+            try { session?.close() } catch (_: Throwable) {}
+            try { pipeline?.close() } catch (_: Throwable) {}
+        }
+    }
+    val windows = activeCheckpoint.optJSONArray("completedWindows") ?: JSONArray()
+    val ordered = JSONArray()
+    var stitchedText = ""
+    (0 until windows.length()).mapNotNull { windows.optJSONObject(it) }
+        .sortedBy { it.optInt("index") }.forEach { item ->
+            ordered.put(item)
+            stitchedText = mergeHybridText(stitchedText, item.optString("text", ""))
+        }
+    onProgress(1f, "VietASR Hybrid đã hoàn tất và lưu đủ $totalWindows cửa sổ.")
+    JSONObject().put("engine", "VietASR Android SDK 0.1.0 · hybrid resumable VAD windows")
+        .put("modelRevision", "46adacf22d379e3d6b860d5d08e9fb02cbc122ea")
+        .put("runtime", "VietASR native C++ core + ONNX Runtime")
+        .put("language", "vi").put("audioFormat", "PCM 16-bit mono 16000 Hz")
+        .put("audioDurationSec", totalSamples.toDouble() / RESUME_RATE)
+        .put("chunking", "60-second VAD windows with 5-second overlap; resumable checkpoints")
+        .put("windowSeconds", HYBRID_WINDOW_SEC).put("overlapSeconds", HYBRID_OVERLAP_SEC)
+        .put("completedChunks", ordered).put("text", stitchedText)
+}
+
+private fun mergeHybridText(existing: String, next: String): String {
+    val left = existing.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val right = next.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (left.isEmpty()) return right.joinToString(" ")
+    if (right.isEmpty()) return left.joinToString(" ")
+    fun norm(token: String) = token.lowercase().filter { it.isLetterOrDigit() }
+    var overlap = 0
+    for (count in minOf(30, left.size, right.size) downTo 2) {
+        var same = true
+        for (i in 0 until count) {
+            if (norm(left[left.size - count + i]) != norm(right[i])) { same = false; break }
+        }
+        if (same) { overlap = count; break }
+    }
+    return (left + right.drop(overlap)).joinToString(" ")
+}
