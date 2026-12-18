@@ -298,7 +298,7 @@ suspend fun runHybridVietAsr(
         .put("model_dir", modelDir.absolutePath).toString()
 
     onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
-        "Đã khôi phục Hybrid: \${done.size}/$totalWindows cửa sổ.")
+        "Đã khôi phục Hybrid: ${done.size}/$totalWindows cửa sổ.")
     for (index in 0 until totalWindows) {
         if (index in done) continue
         val startSample = index.toLong() * HYBRID_STRIDE_SAMPLES
@@ -309,7 +309,7 @@ suspend fun runHybridVietAsr(
         var session: Session? = null
         try {
             onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
-                "Hybrid · cửa sổ \${index + 1}/$totalWindows · $startSec–$endSec giây")
+                "Hybrid · cửa sổ ${index + 1}/$totalWindows · $startSec–$endSec giây")
             pipeline = Pipeline.newPipeline().add("vad").add("vietasr", config).build()
             session = pipeline.stream(16000f)
             RandomAccessFile(wav, "r").use { raf ->
@@ -323,7 +323,7 @@ suspend fun runHybridVietAsr(
                     val localFraction = consumed.toFloat() / countSamples.coerceAtLeast(1)
                     val overall = (done.size + localFraction * 0.85f) / totalWindows.coerceAtLeast(1)
                     onProgress(overall.coerceIn(0f, 0.99f),
-                        "Hybrid · \${index + 1}/$totalWindows · \${consumed / RESUME_RATE}s / \${countSamples / RESUME_RATE}s")
+                        "Hybrid · ${index + 1}/$totalWindows · ${consumed / RESUME_RATE}s / ${countSamples / RESUME_RATE}s")
                 }
             }
             val result = session!!.finalResult()
@@ -343,7 +343,7 @@ suspend fun runHybridVietAsr(
             writeResumeCheckpoint(checkpointFile, activeCheckpoint)
             done.add(index)
             onProgress(done.size.toFloat() / totalWindows.coerceAtLeast(1),
-                "Đã lưu Hybrid \${done.size}/$totalWindows cửa sổ · đến \${endSec}s")
+                "Đã lưu Hybrid ${done.size}/$totalWindows cửa sổ · đến ${endSec}s")
         } finally {
             try { session?.close() } catch (_: Throwable) {}
             try { pipeline?.close() } catch (_: Throwable) {}
@@ -369,8 +369,8 @@ suspend fun runHybridVietAsr(
 }
 
 private fun mergeHybridText(existing: String, next: String): String {
-    val left = existing.trim().split(Regex("\\\\s+")).filter { it.isNotBlank() }
-    val right = next.trim().split(Regex("\\\\s+")).filter { it.isNotBlank() }
+    val left = existing.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val right = next.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     if (left.isEmpty()) return right.joinToString(" ")
     if (right.isEmpty()) return left.joinToString(" ")
     fun norm(token: String) = token.lowercase().filter { it.isLetterOrDigit() }
